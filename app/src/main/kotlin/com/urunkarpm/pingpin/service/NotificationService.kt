@@ -111,6 +111,29 @@ class NotificationService(private val context: Context) {
             return null
         }
 
+        fun resolveCheckOutBaseTime(
+            prefs: SharedPreferences,
+            hour: Int,
+            minute: Int,
+            nowMillis: Long = System.currentTimeMillis()
+        ): Pair<Long, Boolean> {
+            val lastLeaveDate = prefs.getString("lastLeaveDate", null)
+            val todayStr = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(nowMillis))
+            val isLeaveToday = lastLeaveDate == todayStr
+            val baseTimeMillis = if (isLeaveToday) {
+                Calendar.getInstance().apply {
+                    timeInMillis = nowMillis
+                    set(Calendar.HOUR_OF_DAY, hour)
+                    set(Calendar.MINUTE, minute)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+            } else {
+                nowMillis
+            }
+            return baseTimeMillis to isLeaveToday
+        }
+
         fun getAlarmPreferences(context: Context): SharedPreferences {
             return try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -234,6 +257,12 @@ class NotificationService(private val context: Context) {
     }
 
     fun scheduleCheckInAlarm(checkInTimeStr: String, workingDaysMask: Int, portalUrl: String) {
+        if (workingDaysMask == 0) {
+            cancelAlarm(CHECK_IN_ALARM_ID)
+            cancelAlarm(CHECK_IN_SNOOZE_ID)
+            Log.w(TAG, "scheduleCheckInAlarm: workingDaysMask is 0, cancelled check-in alarm.")
+            return
+        }
         val (hour, minute) = parseTime(checkInTimeStr) ?: return
         val targetTime = getNextOccurrence(hour, minute, workingDaysMask)
 
@@ -247,21 +276,14 @@ class NotificationService(private val context: Context) {
     }
 
     fun scheduleCheckOutAlarm(checkOutTimeStr: String, workingDaysMask: Int, portalUrl: String) {
+        if (workingDaysMask == 0) {
+            cancelCheckOutAlarm()
+            Log.w(TAG, "scheduleCheckOutAlarm: workingDaysMask is 0, cancelled check-out alarm.")
+            return
+        }
         val (hour, minute) = parseTime(checkOutTimeStr) ?: return
         val prefs = getAlarmPreferences(context)
-        val lastLeaveDate = prefs.getString("lastLeaveDate", null)
-        val todayStr = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
-
-        val baseTimeMillis = if (lastLeaveDate == todayStr) {
-            Calendar.getInstance().apply {
-                set(Calendar.HOUR_OF_DAY, hour)
-                set(Calendar.MINUTE, minute)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-            }.timeInMillis
-        } else {
-            System.currentTimeMillis()
-        }
+        val (baseTimeMillis, isLeaveToday) = resolveCheckOutBaseTime(prefs, hour, minute)
 
         val targetTime = getNextOccurrence(hour, minute, workingDaysMask, baseTimeMillis = baseTimeMillis)
 
@@ -271,7 +293,7 @@ class NotificationService(private val context: Context) {
             title = "CHECK-OUT ALARM",
             portalUrl = portalUrl
         )
-        Log.d(TAG, "Check-out alarm scheduled for $targetTime (isLeaveToday=${lastLeaveDate == todayStr})")
+        Log.d(TAG, "Check-out alarm scheduled for $targetTime (isLeaveToday=$isLeaveToday)")
     }
 
     fun skipTodayCheckOutAlarm() {
@@ -292,7 +314,11 @@ class NotificationService(private val context: Context) {
     }
 
     fun scheduleEveWfoReminder(wfoDaysMask: Int, workingDaysMask: Int) {
-        val targetTime = getNextWfoEveOccurrence(wfoDaysMask, workingDaysMask) ?: return
+        val targetTime = getNextWfoEveOccurrence(wfoDaysMask, workingDaysMask)
+        if (targetTime == null) {
+            cancelAlarm(EVE_WFO_REMINDER_ID)
+            return
+        }
 
         val intent = Intent(context, AlarmReceiver::class.java).apply {
             putExtra("alarmId", EVE_WFO_REMINDER_ID)
@@ -350,15 +376,17 @@ class NotificationService(private val context: Context) {
     }
 
     fun snoozeAlarm(alarmId: Int, durationMins: Int = 10, portalUrl: String = "") {
-        cancelAlarm(alarmId)
-        val isCheckIn = alarmId == CHECK_IN_ALARM_ID || alarmId == CHECK_IN_SNOOZE_ID
-        val snoozeId = if (isCheckIn) CHECK_IN_SNOOZE_ID else CHECK_OUT_SNOOZE_ID
+        // Dismiss the active notification and stop ringing without cancelling tomorrow's recurring alarm.
+        notificationManager.cancel(alarmId)
+        AlarmSoundService.stopAlarmSound(context)
+        val isCheckOut = alarmId == CHECK_OUT_ALARM_ID || alarmId == CHECK_OUT_SNOOZE_ID
+        val snoozeId = if (isCheckOut) CHECK_OUT_SNOOZE_ID else CHECK_IN_SNOOZE_ID
         val snoozeTime = System.currentTimeMillis() + (durationMins * 60 * 1000L)
 
         setExactAlarm(
             alarmId = snoozeId,
             timeInMillis = snoozeTime,
-            title = if (isCheckIn) "SNOOZED CHECK-IN ALARM" else "SNOOZED CHECK-OUT ALARM",
+            title = if (isCheckOut) "SNOOZED CHECK-OUT ALARM" else "SNOOZED CHECK-IN ALARM",
             portalUrl = portalUrl
         )
     }
@@ -492,9 +520,7 @@ class NotificationService(private val context: Context) {
                         scheduleAlarmsFromConfig(config)
                         Log.d(TAG, "verifyAndRescheduleAlarmsIfNeeded: Self-healed alarms from Room database.")
                     } else {
-                        val defaultConfig = OfficeConfigEntity()
-                        scheduleAlarmsFromConfig(defaultConfig)
-                        Log.d(TAG, "verifyAndRescheduleAlarmsIfNeeded: Self-healed with default office config.")
+                        Log.d(TAG, "verifyAndRescheduleAlarmsIfNeeded: No saved config yet (pre-onboarding); skipping default schedule.")
                     }
                 }
             } catch (e: Exception) {
@@ -511,10 +537,17 @@ class NotificationService(private val context: Context) {
 
     fun getFormattedNextAlarmTime(isCheckIn: Boolean): String {
         val prefs = getAlarmPreferences(context)
+        if (!prefs.getBoolean("enabled", true)) return "Disabled"
         val timeStr = prefs.getString(if (isCheckIn) "checkInTime" else "checkOutTime", null) ?: return "Not configured"
         val workingDaysMask = prefs.getInt("workingDaysMask", 0x1F)
+        if (workingDaysMask == 0) return "No working days"
         val (hour, minute) = parseTime(timeStr) ?: return "Invalid time"
-        val nextCal = getNextOccurrence(hour, minute, workingDaysMask)
+        val baseTimeMillis = if (isCheckIn) {
+            System.currentTimeMillis()
+        } else {
+            resolveCheckOutBaseTime(prefs, hour, minute).first
+        }
+        val nextCal = getNextOccurrence(hour, minute, workingDaysMask, baseTimeMillis = baseTimeMillis)
         val sdf = java.text.SimpleDateFormat("EEE, hh:mm a", java.util.Locale.getDefault())
         return sdf.format(nextCal.time)
     }

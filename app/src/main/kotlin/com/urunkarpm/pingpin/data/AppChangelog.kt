@@ -2,16 +2,27 @@ package com.urunkarpm.pingpin.data
 
 object AppChangelog {
     const val CURRENT_VERSION_CHANGELOG = """
-### Silent Alarm Resolution & Self-Healing Pipeline (v3.2.2)
-- **Self-Healing Alarm Scheduler**: Added persistent Room database fallback in `verifyAndRescheduleAlarmsIfNeeded()` to automatically recover and schedule check-in/check-out alarms even if `SharedPreferences` are desynchronized or cleared.
-- **Background & Process-Lifecycle Rescheduling**: Armed alarms on app process startup (`PingPinApplication`) and added periodic 15-minute background validation checks in `WifiCheckWorker` to guarantee one-shot alarm chains never permanently break.
-- **Reboot Resilience with `goAsync()`**: Wrapped `BootReceiver` database operations in `goAsync()` to prevent the Android OS from killing the broadcast receiver before alarms are restored on device reboot.
-- **Audio Permission & Ringtone Concurrency Fix**: Declared `MODIFY_AUDIO_SETTINGS` permission in `AndroidManifest.xml` to allow alarm volume boosting without security exceptions, and resolved audio playback concurrency in `AlarmSoundService`.
-- **In-App Alarm Verification & Testing**: Added next-alarm display indicators and an interactive 5-second test alarm pipeline trigger in Settings -> Health for instant end-to-end diagnosis.
+### Alarm Lifecycle, Direct Boot & Query Performance (v3.2.3)
+- **Single-Task Alarm State Sync**: Updated `AlarmActivity` to refresh Compose state (`activeAlarmId`, `activeIsCheckIn`, `activePortalUrl`) on `onNewIntent` and consistently clear active alarms on back press.
+- **Snooze & Working-Day Hardening**: Preserved tomorrow's recurring alarm when snoozing, ensured `workingDaysMask == 0` cancels pending check-in/check-out/eve reminders, and routed non-check-out snoozes safely.
+- **Idempotent Alarm Sound Stop**: Guarded `AlarmSoundService.stopAlarm()` against duplicate execution between `ACTION_STOP_ALARM` and `onDestroy()`.
+- **Direct Boot & Preference Safety**: Guarded Room DB and WorkManager scheduling in `BootReceiver` behind `UserManagerCompat.isUserUnlocked()` and respected the user's `enabled` alarm preference.
+- **Batch Attendance Queries**: Added `getByDates()` in `AttendanceRecordDao`/`AttendanceRepository` to eliminate N+1 database queries in `MakeupWfoManager`.
 """
 
     const val FULL_CHANGELOG = """
-## [3.2.2] - Current Release
+## [3.2.3] - Current Release
+
+### Alarm Lifecycle, Direct Boot & Query Performance
+- **Single-Task Alarm State Sync**: Updated `AlarmActivity` to refresh Compose state (`activeAlarmId`, `activeIsCheckIn`, `activePortalUrl`) on `onNewIntent` and consistently clear active alarms on back press.
+- **Snooze & Working-Day Hardening**: Preserved tomorrow's recurring alarm when snoozing, ensured `workingDaysMask == 0` cancels pending check-in/check-out/eve reminders, and routed non-check-out snoozes safely.
+- **Idempotent Alarm Sound Stop**: Guarded `AlarmSoundService.stopAlarm()` against duplicate execution between `ACTION_STOP_ALARM` and `onDestroy()`.
+- **Direct Boot & Preference Safety**: Guarded Room DB and WorkManager scheduling in `BootReceiver` behind `UserManagerCompat.isUserUnlocked()` and respected the user's `enabled` alarm preference.
+- **Batch Attendance Queries**: Added `getByDates()` in `AttendanceRecordDao`/`AttendanceRepository` to eliminate N+1 database queries in `MakeupWfoManager`.
+
+---
+
+## [3.2.2]
 
 ### Silent Alarm Resolution & Self-Healing Pipeline
 - **Self-Healing Alarm Scheduler**: Added persistent Room database fallback in `verifyAndRescheduleAlarmsIfNeeded()` to automatically recover and schedule check-in/check-out alarms even if `SharedPreferences` are desynchronized or cleared.

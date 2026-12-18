@@ -497,4 +497,24 @@ class AlarmReliabilityTest {
         assertTrue(formatted.contains("AM") || formatted.contains("PM"))
         assertTrue(formatted.contains("9:30") || formatted.contains("09:30"))
     }
+
+    @Test
+    fun testResolveCheckOutBaseTimeRespectsLeaveToday() {
+        val mondayMorning = Calendar.getInstance().apply {
+            set(2026, Calendar.SEPTEMBER, 7, 9, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        `when`(mockPrefs.getString("lastLeaveDate", null)).thenReturn("2026-09-07")
+        val (baseLeave, isLeaveToday) = NotificationService.resolveCheckOutBaseTime(mockPrefs, 18, 0, mondayMorning)
+        assertTrue(isLeaveToday)
+        val nextAfterLeave = NotificationService.getNextOccurrence(18, 0, WorkingDays.DEFAULT_WEEKDAYS, baseLeave)
+        assertEquals(Calendar.TUESDAY, nextAfterLeave.get(Calendar.DAY_OF_WEEK))
+
+        `when`(mockPrefs.getString("lastLeaveDate", null)).thenReturn("2026-09-06")
+        val (baseNormal, isLeaveNormal) = NotificationService.resolveCheckOutBaseTime(mockPrefs, 18, 0, mondayMorning)
+        assertFalse(isLeaveNormal)
+        val nextNormal = NotificationService.getNextOccurrence(18, 0, WorkingDays.DEFAULT_WEEKDAYS, baseNormal)
+        assertEquals(Calendar.MONDAY, nextNormal.get(Calendar.DAY_OF_WEEK))
+    }
 }

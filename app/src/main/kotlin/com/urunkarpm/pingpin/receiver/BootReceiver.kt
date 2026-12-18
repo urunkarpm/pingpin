@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.util.Log
+import androidx.core.os.UserManagerCompat
 import com.urunkarpm.pingpin.data.local.AppDatabase
 import com.urunkarpm.pingpin.service.NotificationService
 import com.urunkarpm.pingpin.service.WifiCheckWorker
@@ -34,7 +35,9 @@ class BootReceiver : BroadcastReceiver() {
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && action == AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED)
         ) {
             val pendingResult = goAsync()
-            WifiCheckWorker.schedulePeriodicCheck(context)
+            if (UserManagerCompat.isUserUnlocked(context)) {
+                WifiCheckWorker.schedulePeriodicCheck(context)
+            }
             WifiConnectionReceiver.registerWifiNetworkCallback(context)
             rescheduleAlarms(context, pendingResult)
         }
@@ -60,9 +63,19 @@ class BootReceiver : BroadcastReceiver() {
             Log.e(TAG, "Error rescheduling alarms via prefs: ${e.message}", e)
         }
 
-        // Room DB reschedule as secondary confirmation
+        // Room DB reschedule as secondary confirmation (only available after user unlock)
+        if (!UserManagerCompat.isUserUnlocked(context)) {
+            Log.d(TAG, "User locked (Direct Boot); skipping Room DB reschedule.")
+            pendingResult?.finish()
+            return
+        }
         CoroutineScope(Dispatchers.IO).launch {
             try {
+                val enabled = NotificationService.getAlarmPreferences(context).getBoolean("enabled", true)
+                if (!enabled) {
+                    Log.d(TAG, "Alarms disabled in preferences; skipping Room DB reschedule.")
+                    return@launch
+                }
                 val db = AppDatabase.getInstance(context)
                 val config = db.officeConfigDao().getConfig()
                 if (config != null) {

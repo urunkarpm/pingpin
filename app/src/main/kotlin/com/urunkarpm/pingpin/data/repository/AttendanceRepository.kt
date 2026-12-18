@@ -10,6 +10,11 @@ class AttendanceRepository(private val dao: AttendanceRecordDao) {
         return dao.getByDate(dateYyyyMmDd)
     }
 
+    suspend fun getByDates(dates: List<String>): List<AttendanceRecordEntity> {
+        if (dates.isEmpty()) return emptyList()
+        return dao.getByDates(dates)
+    }
+
     suspend fun getForMonth(year: Int, month: Int): List<AttendanceRecordEntity> {
         val monthPrefix = String.format("%04d-%02d", year, month)
         return dao.getForMonth(monthPrefix)

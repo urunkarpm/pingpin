@@ -109,12 +109,15 @@ class AlarmSoundService : Service() {
         }
     }
 
+    private var isStopped: Boolean = false
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action ?: ACTION_START_ALARM
         if (action == ACTION_STOP_ALARM) {
             stopAlarm()
             return START_NOT_STICKY
         }
+        isStopped = false
 
         // Keep CPU awake while alarm sound is ringing
         try {
@@ -457,6 +460,8 @@ class AlarmSoundService : Service() {
     }
 
     private fun stopAlarm() {
+        if (isStopped) return
+        isStopped = true
         timeoutJob?.cancel()
         abandonAudioFocus()
         restoreAlarmVolume()

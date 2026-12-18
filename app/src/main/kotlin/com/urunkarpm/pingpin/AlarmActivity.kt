@@ -73,18 +73,58 @@ import com.urunkarpm.pingpin.ui.theme.optimizeDisplayRefreshRate
 class AlarmActivity : ComponentActivity() {
 
     private var dismissReceiver: android.content.BroadcastReceiver? = null
+    private var activeAlarmId by mutableStateOf(101)
+    private var activeIsCheckIn by mutableStateOf(true)
+    private var activePortalUrl by mutableStateOf("")
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        // If launched from Recents / Multitask history, exit immediately without ringing!
+    private fun shouldDismissStaleIntent(intent: Intent): Boolean {
         if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
             android.util.Log.i("AlarmActivity", "Launched from history / multitask. Dismissing immediately.")
-            finishAndRemoveTask()
-            return
+            return true
         }
-
         val triggerTimestamp = intent.getLongExtra("triggerTimestamp", 0L)
         if (triggerTimestamp > 0 && (System.currentTimeMillis() - triggerTimestamp > 10 * 60 * 1000L)) {
             android.util.Log.w("AlarmActivity", "Alarm trigger is expired (>10 mins old). Dismissing immediately.")
+            return true
+        }
+        return false
+    }
+
+    private fun applyAlarmIntent(intent: Intent) {
+        val alarmId = intent.getIntExtra("alarmId", 101)
+        val intentActionType = intent.getStringExtra("actionType")
+        val intentTitle = intent.getStringExtra("title") ?: "ATTENDANCE ALARM"
+        val intentPortalUrl = intent.getStringExtra("portalUrl") ?: ""
+
+        val isCheckIn = when {
+            !intentActionType.isNullOrBlank() -> intentActionType == com.urunkarpm.pingpin.ui.portal.PortalActivity.ACTION_CHECK_IN
+            alarmId == NotificationService.CHECK_OUT_ALARM_ID || alarmId == NotificationService.CHECK_OUT_SNOOZE_ID || intentTitle.contains("CHECK-OUT", ignoreCase = true) -> false
+            else -> true
+        }
+        val resolvedActionType = if (isCheckIn) com.urunkarpm.pingpin.ui.portal.PortalActivity.ACTION_CHECK_IN else com.urunkarpm.pingpin.ui.portal.PortalActivity.ACTION_CHECK_OUT
+
+        val prefs = NotificationService.getAlarmPreferences(this)
+        val prefPortalUrl = prefs.getString("portalUrl", "") ?: ""
+
+        activeAlarmId = alarmId
+        activeIsCheckIn = isCheckIn
+        activePortalUrl = intentPortalUrl.ifBlank { prefPortalUrl }
+
+        AlarmSoundService.startAlarmSound(this, alarmId, intentTitle, intentPortalUrl, resolvedActionType)
+    }
+
+    private fun clearCurrentAlarm(alarmId: Int) {
+        stopAlarmSound()
+        val notifService = NotificationService(this)
+        notifService.dismissNotification(alarmId)
+        if (alarmId == NotificationService.CHECK_IN_SNOOZE_ID || alarmId == NotificationService.CHECK_OUT_SNOOZE_ID) {
+            notifService.cancelAlarm(alarmId)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        // If launched from Recents / Multitask history or expired trigger, exit immediately without ringing!
+        if (shouldDismissStaleIntent(intent)) {
             finishAndRemoveTask()
             return
         }
@@ -101,21 +141,8 @@ class AlarmActivity : ComponentActivity() {
         optimizeDisplayRefreshRate()
         turnScreenOnAndKeyguard()
 
-        val alarmId = intent.getIntExtra("alarmId", 101)
-        val intentActionType = intent.getStringExtra("actionType")
-        val intentTitle = intent.getStringExtra("title") ?: "ATTENDANCE ALARM"
-        val intentPortalUrl = intent.getStringExtra("portalUrl") ?: ""
-
-        val initialIsCheckIn = when {
-            !intentActionType.isNullOrBlank() -> intentActionType == com.urunkarpm.pingpin.ui.portal.PortalActivity.ACTION_CHECK_IN
-            alarmId == NotificationService.CHECK_OUT_ALARM_ID || alarmId == NotificationService.CHECK_OUT_SNOOZE_ID || intentTitle.contains("CHECK-OUT", ignoreCase = true) -> false
-            else -> true
-        }
-
-        val resolvedActionType = if (initialIsCheckIn) com.urunkarpm.pingpin.ui.portal.PortalActivity.ACTION_CHECK_IN else com.urunkarpm.pingpin.ui.portal.PortalActivity.ACTION_CHECK_OUT
-
-        // Ensure alarm sound service is actively playing
-        AlarmSoundService.startAlarmSound(this, alarmId, intentTitle, intentPortalUrl, resolvedActionType)
+        // Ensure alarm state and sound service are initialized from the intent
+        applyAlarmIntent(intent)
 
         // Register dismiss receiver so notification or service dismissal immediately removes AlarmActivity
         registerDismissReceiver()
@@ -123,25 +150,19 @@ class AlarmActivity : ComponentActivity() {
         // Handle back button press safely
         onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                stopAlarmSound()
+                clearCurrentAlarm(activeAlarmId)
                 finishAndRemoveTask()
             }
         })
 
-        val prefs = NotificationService.getAlarmPreferences(this)
-        val prefPortalUrl = prefs.getString("portalUrl", "") ?: ""
-        val initialPortalUrl = if (intentPortalUrl.isNotBlank()) intentPortalUrl else prefPortalUrl
-
         setContent {
-            var portalUrlState by remember { mutableStateOf(initialPortalUrl) }
-
-            LaunchedEffect(Unit) {
-                if (portalUrlState.isBlank()) {
+            LaunchedEffect(activePortalUrl) {
+                if (activePortalUrl.isBlank()) {
                     try {
                         val db = com.urunkarpm.pingpin.data.local.AppDatabase.getInstance(applicationContext)
                         val config = db.officeConfigDao().getConfig()
                         if (config != null && config.portalUrl.isNotBlank()) {
-                            portalUrlState = config.portalUrl
+                            activePortalUrl = config.portalUrl
                         }
                     } catch (e: Exception) {
                         e.printStackTrace()
@@ -152,50 +173,34 @@ class AlarmActivity : ComponentActivity() {
             val isDark = com.urunkarpm.pingpin.ui.theme.ThemePreference.isDarkMode(this)
             PingPinTheme(darkTheme = isDark) {
                 AlarmScreenContent(
-                    isCheckInMode = initialIsCheckIn,
+                    isCheckInMode = activeIsCheckIn,
                     onCheckIn = {
-                        stopAlarmSound()
-                        val notifService = NotificationService(this)
-                        notifService.dismissNotification(alarmId)
-                        if (alarmId == NotificationService.CHECK_IN_SNOOZE_ID || alarmId == NotificationService.CHECK_OUT_SNOOZE_ID) {
-                            notifService.cancelAlarm(alarmId)
-                        }
-                        dismissKeyguardAndExecute(shouldFinish = false) { openPortalAction(com.urunkarpm.pingpin.ui.portal.PortalActivity.ACTION_CHECK_IN, alarmId, portalUrlState) }
+                        val currentId = activeAlarmId
+                        clearCurrentAlarm(currentId)
+                        dismissKeyguardAndExecute(shouldFinish = false) { openPortalAction(com.urunkarpm.pingpin.ui.portal.PortalActivity.ACTION_CHECK_IN, currentId, activePortalUrl) }
                     },
                     onSnooze = { durationMins ->
                         stopAlarmSound()
                         val notifService = NotificationService(this)
-                        notifService.snoozeAlarm(alarmId, durationMins, portalUrlState)
+                        notifService.snoozeAlarm(activeAlarmId, durationMins, activePortalUrl)
                         finishAndRemoveTask()
                     },
                     onLeave = {
-                        stopAlarmSound()
-                        val notifService = NotificationService(this)
-                        notifService.dismissNotification(alarmId)
-                        if (alarmId == NotificationService.CHECK_IN_SNOOZE_ID || alarmId == NotificationService.CHECK_OUT_SNOOZE_ID) {
-                            notifService.cancelAlarm(alarmId)
-                        }
-                        if (initialIsCheckIn) {
-                            notifService.skipTodayCheckOutAlarm()
+                        val currentId = activeAlarmId
+                        val wasCheckIn = activeIsCheckIn
+                        clearCurrentAlarm(currentId)
+                        if (wasCheckIn) {
+                            NotificationService(this).skipTodayCheckOutAlarm()
                         }
                         dismissKeyguardAndExecute { openLeaveMail() }
                     },
                     onCheckOut = {
-                        stopAlarmSound()
-                        val notifService = NotificationService(this)
-                        notifService.dismissNotification(alarmId)
-                        if (alarmId == NotificationService.CHECK_IN_SNOOZE_ID || alarmId == NotificationService.CHECK_OUT_SNOOZE_ID) {
-                            notifService.cancelAlarm(alarmId)
-                        }
-                        dismissKeyguardAndExecute(shouldFinish = false) { openPortalAction(com.urunkarpm.pingpin.ui.portal.PortalActivity.ACTION_CHECK_OUT, alarmId, portalUrlState) }
+                        val currentId = activeAlarmId
+                        clearCurrentAlarm(currentId)
+                        dismissKeyguardAndExecute(shouldFinish = false) { openPortalAction(com.urunkarpm.pingpin.ui.portal.PortalActivity.ACTION_CHECK_OUT, currentId, activePortalUrl) }
                     },
                     onCancel = {
-                        stopAlarmSound()
-                        val notifService = NotificationService(this)
-                        notifService.dismissNotification(alarmId)
-                        if (alarmId == NotificationService.CHECK_IN_SNOOZE_ID || alarmId == NotificationService.CHECK_OUT_SNOOZE_ID) {
-                            notifService.cancelAlarm(alarmId)
-                        }
+                        clearCurrentAlarm(activeAlarmId)
                         finishAndRemoveTask()
                     }
                 )
@@ -206,26 +211,12 @@ class AlarmActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
-            android.util.Log.i("AlarmActivity", "Re-launched from history / multitask. Dismissing immediately.")
-            finishAndRemoveTask()
-            return
-        }
-        val triggerTimestamp = intent.getLongExtra("triggerTimestamp", 0L)
-        if (triggerTimestamp > 0 && (System.currentTimeMillis() - triggerTimestamp > 10 * 60 * 1000L)) {
-            android.util.Log.w("AlarmActivity", "Alarm trigger is expired (>10 mins old). Dismissing immediately.")
+        if (shouldDismissStaleIntent(intent)) {
             finishAndRemoveTask()
             return
         }
         turnScreenOnAndKeyguard()
-        val alarmId = intent.getIntExtra("alarmId", 101)
-        val intentActionType = intent.getStringExtra("actionType")
-        val intentTitle = intent.getStringExtra("title") ?: "ATTENDANCE ALARM"
-        val intentPortalUrl = intent.getStringExtra("portalUrl") ?: ""
-        val resolvedActionType = if (intentActionType.isNullOrBlank()) {
-            if (alarmId == NotificationService.CHECK_OUT_ALARM_ID || alarmId == NotificationService.CHECK_OUT_SNOOZE_ID) "CHECK_OUT" else "CHECK_IN"
-        } else intentActionType
-        AlarmSoundService.startAlarmSound(this, alarmId, intentTitle, intentPortalUrl, resolvedActionType)
+        applyAlarmIntent(intent)
     }
 
     private fun registerDismissReceiver() {

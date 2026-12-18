@@ -79,6 +79,11 @@ class FakeAttendanceRecordDao : AttendanceRecordDao {
         return records.find { it.dateYyyyMmDd == dateYyyyMmDd }
     }
 
+    override suspend fun getByDates(dates: List<String>): List<AttendanceRecordEntity> {
+        val dateSet = dates.toSet()
+        return records.filter { it.dateYyyyMmDd in dateSet }
+    }
+
     override suspend fun getForMonth(monthPrefix: String): List<AttendanceRecordEntity> {
         return records.filter { it.dateYyyyMmDd.startsWith(monthPrefix) }
     }

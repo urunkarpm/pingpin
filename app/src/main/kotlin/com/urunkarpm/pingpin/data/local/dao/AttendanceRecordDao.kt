@@ -9,6 +9,9 @@ interface AttendanceRecordDao {
     @Query("SELECT * FROM attendance_records WHERE dateYyyyMmDd = :dateYyyyMmDd LIMIT 1")
     suspend fun getByDate(dateYyyyMmDd: String): AttendanceRecordEntity?
 
+    @Query("SELECT * FROM attendance_records WHERE dateYyyyMmDd IN (:dates)")
+    suspend fun getByDates(dates: List<String>): List<AttendanceRecordEntity>
+
     @Query("SELECT * FROM attendance_records WHERE dateYyyyMmDd LIKE :monthPrefix || '%' ORDER BY dateYyyyMmDd ASC")
     suspend fun getForMonth(monthPrefix: String): List<AttendanceRecordEntity>
 

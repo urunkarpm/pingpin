@@ -5,6 +5,17 @@ All notable changes to **PingPin** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.3] - 2026-12-18
+
+### Fixed & Hardened (Alarm Lifecycle, Direct Boot & Query Performance)
+- **Single-Task Alarm State Sync**: Updated `AlarmActivity` to refresh Compose state (`activeAlarmId`, `activeIsCheckIn`, `activePortalUrl`) on `onNewIntent` and consistently clear active alarms on back press.
+- **Snooze & Working-Day Hardening**: Preserved tomorrow's recurring alarm when snoozing, ensured `workingDaysMask == 0` cancels pending check-in/check-out/eve reminders, and routed non-check-out snoozes safely.
+- **Idempotent Alarm Sound Stop**: Guarded `AlarmSoundService.stopAlarm()` against duplicate execution between `ACTION_STOP_ALARM` and `onDestroy()`.
+- **Direct Boot & Preference Safety**: Guarded Room DB and WorkManager scheduling in `BootReceiver` behind `UserManagerCompat.isUserUnlocked()` and respected the user's `enabled` alarm preference.
+- **Batch Attendance Queries**: Added `getByDates()` in `AttendanceRecordDao`/`AttendanceRepository` to eliminate N+1 database queries in `MakeupWfoManager`.
+
+---
+
 ## [3.2.2] - 2026-10-26
 
 ### Fixed & Hardened (Silent Alarm Resolution & Self-Healing Pipeline)

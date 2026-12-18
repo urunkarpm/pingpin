@@ -78,30 +78,35 @@ class MakeupWfoManager(
         val weekWfoDates = getThisWeekWfoDates(config)
         if (weekWfoDates.isEmpty()) return false
 
-        for (dateStr in weekWfoDates) {
-            val record = attendanceRepo.getByDate(dateStr)
-            if (record == null) {
-                return false
-            }
-        }
-        return true
+        val recordedDates = attendanceRepo.getByDates(weekWfoDates).map { it.dateYyyyMmDd }.toSet()
+        return weekWfoDates.all { it in recordedDates }
     }
 
     /**
      * Cancels any pending or accepted makeup WFO suggestions if all WFO days for this week are completed
      * or if the missed date itself was marked completed.
      */
-    suspend fun cancelMakeupSuggestionsIfFulfilled(config: OfficeConfigEntity) {
-        val isWeekComplete = areAllThisWeekWfoCompleted(config)
-        val allSuggestions = makeupRepo.getAll()
+    suspend fun cancelMakeupSuggestionsIfFulfilled(
+        config: OfficeConfigEntity,
+        precomputedWeekComplete: Boolean? = null
+    ) {
+        val activeSuggestions = makeupRepo.getAll()
+            .filter { it.status == "PENDING" || it.status == "ACCEPTED" }
+        if (activeSuggestions.isEmpty()) return
 
-        for (suggestion in allSuggestions) {
-            if (suggestion.status == "PENDING" || suggestion.status == "ACCEPTED") {
-                val missedRecord = attendanceRepo.getByDate(suggestion.missedDateYyyyMmDd)
-                if (isWeekComplete || missedRecord != null) {
-                    makeupRepo.updateStatus(suggestion.id, "DECLINED")
-                    notifService?.cancelAlarm(suggestion.alarmId)
-                }
+        val isWeekComplete = precomputedWeekComplete ?: areAllThisWeekWfoCompleted(config)
+        val recordedMissedDates = if (isWeekComplete) {
+            emptySet()
+        } else {
+            attendanceRepo.getByDates(activeSuggestions.map { it.missedDateYyyyMmDd }.distinct())
+                .map { it.dateYyyyMmDd }
+                .toSet()
+        }
+
+        for (suggestion in activeSuggestions) {
+            if (isWeekComplete || suggestion.missedDateYyyyMmDd in recordedMissedDates) {
+                makeupRepo.updateStatus(suggestion.id, "DECLINED")
+                notifService?.cancelAlarm(suggestion.alarmId)
             }
         }
     }
@@ -119,8 +124,9 @@ class MakeupWfoManager(
         val todayStr = formatDateToYyyyMmDd(now)
 
         // 0. Cancel makeup suggestions if all WFO days for this week are completed or missed date is marked
-        cancelMakeupSuggestionsIfFulfilled(officeConfig)
-        if (areAllThisWeekWfoCompleted(officeConfig)) {
+        val isWeekComplete = areAllThisWeekWfoCompleted(officeConfig)
+        cancelMakeupSuggestionsIfFulfilled(officeConfig, precomputedWeekComplete = isWeekComplete)
+        if (isWeekComplete) {
             return null
         }
 
@@ -217,40 +223,27 @@ class MakeupWfoManager(
         val missedDate = missedSdf.parse(missedDateStr) ?: Date()
 
         val holidays = holidayService.getAllHolidays()
+        val holidayDates = holidays.map { it.dateYyyyMmDd }.toSet()
 
         val calPointer = Calendar.getInstance().apply { time = missedDate }
+        val candidateDates = mutableListOf<String>()
         for (i in 1..14) {
             calPointer.add(Calendar.DAY_OF_YEAR, 1)
             val dateStr = formatDateToYyyyMmDd(calPointer)
-            if (isEligibleWfhCompensationDay(calPointer, config, holidays)) {
-                return dateStr
+            if (WorkingDays.isWorkingDay(calPointer, config.workingDaysMask) &&
+                !WorkingDays.isWfoDay(calPointer, config.wfoDaysMask) &&
+                dateStr !in holidayDates
+            ) {
+                candidateDates.add(dateStr)
             }
         }
 
-        return null
-    }
+        if (candidateDates.isEmpty()) return null
 
-    private suspend fun isEligibleWfhCompensationDay(
-        cal: Calendar,
-        config: OfficeConfigEntity,
-        holidays: List<IndianHoliday>
-    ): Boolean {
-        // Must be working day
-        if (!WorkingDays.isWorkingDay(cal, config.workingDaysMask)) return false
+        val recordedDates = attendanceRepo.getByDates(candidateDates)
+            .map { it.dateYyyyMmDd }
+            .toSet()
 
-        // Must STRICTLY NOT be a WFO day (must be a WFH day)
-        if (WorkingDays.isWfoDay(cal, config.wfoDaysMask)) return false
-
-        val dateStr = formatDateToYyyyMmDd(cal)
-
-        // Must not be a public holiday
-        val isHoliday = holidays.any { it.dateYyyyMmDd == dateStr }
-        if (isHoliday) return false
-
-        // Must not already have attendance marked
-        val existingAttendance = attendanceRepo.getByDate(dateStr)
-        if (existingAttendance != null) return false
-
-        return true
+        return candidateDates.firstOrNull { it !in recordedDates }
     }
 }
